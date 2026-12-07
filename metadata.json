@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis Spatial OS",
+  "description": "Holographic AI command assistant with hand-gesture control, voice triggers, smart home automation, local calendar & task synthesis, app code generation, WhatsApp/call integration, and AES-256 encrypted local storage.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
