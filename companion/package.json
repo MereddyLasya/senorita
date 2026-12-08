@@ -1,0 +1,12 @@
+{
+  "name": "senorita-desktop-companion",
+  "version": "2.0.0",
+  "description": "Separately installed local desktop automation companion for Senorita Spatial OS",
+  "type": "module",
+  "bin": {
+    "senorita-companion": "./senorita-companion.mjs"
+  },
+  "scripts": {
+    "start": "node ./senorita-companion.mjs"
+  }
+}

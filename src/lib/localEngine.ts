@@ -1,3 +1,4 @@
+import { authFetch } from '../services/AuthClient';
 import {
   CalendarEvent,
   Contact,
@@ -379,7 +380,7 @@ Devices: ${vault.devices.map((d) => `${d.name} (${d.room})`).join(', ')}.
 Contacts: ${vault.contacts.map((c) => c.name).join(', ')}.
 Apps: ${vault.apps.map((a) => a.name).join(', ')}.`;
 
-  const response = await fetch('/api/ollama/chat', {
+  const response = await authFetch('/api/ollama/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

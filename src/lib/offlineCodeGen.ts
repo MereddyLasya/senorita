@@ -276,10 +276,14 @@ function buildStopwatchHtml(): string {
     function lap() {
       count++;
       const li = document.createElement('li');
-      li.innerHTML = '<span>Lap ' + count + '</span><span>' + fmt(ms) + '</span>';
+      const s1 = document.createElement('span');
+      s1.textContent = 'Lap ' + count;
+      const s2 = document.createElement('span');
+      s2.textContent = fmt(ms);
+      li.append(s1, s2);
       document.getElementById('laps').prepend(li);
     }
-    function rst() { clearInterval(id); id = null; ms = 0; count = 0; document.getElementById('t').textContent = '00:00.0'; document.getElementById('laps').innerHTML = ''; document.getElementById('toggle').textContent = 'Start'; }
+    function rst() { clearInterval(id); id = null; ms = 0; count = 0; document.getElementById('t').textContent = '00:00.0'; document.getElementById('laps').textContent = ''; document.getElementById('toggle').textContent = 'Start'; }
   </script>
 </body>
 </html>`;
@@ -314,11 +318,17 @@ function buildNotesHtml(title: string): string {
     const items = ['Review daily milestones', 'Verify local backup'];
     function render() {
       const root = document.getElementById('list');
-      root.innerHTML = '';
+      root.textContent = '';
       items.forEach((txt, i) => {
         const div = document.createElement('div');
         div.className = 'item';
-        div.innerHTML = '<span>' + txt + '</span><button style="background:#1E293B;padding:4px 10px;font-size:12px" onclick="rem(' + i + ')">Remove</button>';
+        const span = document.createElement('span');
+        span.textContent = txt;
+        const btn = document.createElement('button');
+        btn.style.cssText = 'background:#1E293B;padding:4px 10px;font-size:12px';
+        btn.textContent = 'Remove';
+        btn.onclick = () => rem(i);
+        div.append(span, btn);
         root.appendChild(div);
       });
     }

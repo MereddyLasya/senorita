@@ -1,5 +1,6 @@
 export type WorkspaceModule =
   | 'core'
+  | 'agent'
   | 'home'
   | 'routines'
   | 'calendar'

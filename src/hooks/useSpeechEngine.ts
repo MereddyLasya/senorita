@@ -97,6 +97,7 @@ export function useSpeechEngine(
 
   const startListening = useCallback(() => {
     setMicError(null);
+    stopSpeaking();
     const w = window as unknown as {
       SpeechRecognition?: SpeechRecognitionCtor;
       webkitSpeechRecognition?: SpeechRecognitionCtor;

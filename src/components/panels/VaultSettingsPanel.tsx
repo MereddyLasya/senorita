@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Cpu, Download, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { authFetch } from '../../services/AuthClient';
 import { InferenceMode, JarvisVaultData } from '../../types/jarvis';
 
 interface VaultSettingsPanelProps {
@@ -54,7 +55,7 @@ export function VaultSettingsPanel({
     setProbing(true);
     setOllamaProbeMsg(null);
     try {
-      const res = await fetch('/api/ollama/tags', {
+      const res = await authFetch('/api/ollama/tags', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ endpoint: settings.ollamaEndpoint }),

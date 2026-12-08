@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppWindow,
+  Bot,
   Calendar,
   Code2,
   Cpu,
@@ -55,9 +56,22 @@ import { CommsContactsPanel } from './components/panels/CommsContactsPanel';
 import { VaultSettingsPanel } from './components/panels/VaultSettingsPanel';
 import { RoutinesPanel } from './components/panels/RoutinesPanel';
 import { EncryptedNotesPanel } from './components/panels/EncryptedNotesPanel';
+import { AgentWorkspace } from './components/AgentWorkspace';
+import { AgentTaskState } from './types/agent';
+import { agentCore } from './agent/AgentCore';
+import { analyzeIntent } from './agent/IntentAnalyzer';
+import { memoryManager } from './agent/MemoryManager';
+import {
+  AuthUserProfile,
+  authFetch,
+  getAuthSnapshot,
+  performLogout,
+  subscribeAuthState,
+} from './services/AuthClient';
 
 const MODULE_ORDER: WorkspaceModule[] = [
   'core',
+  'agent',
   'home',
   'routines',
   'calendar',
@@ -90,10 +104,18 @@ export default function App() {
   const [explosionFactor, setExplosionFactor] = useState(0);
   const [wireframeOnly, setWireframeOnly] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
+  const [agentTask, setAgentTask] = useState<AgentTaskState | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(() => getAuthSnapshot().user);
   const lastGestureActionRef = useRef<{ type: GestureType; at: number }>({
     type: 'none',
     at: 0,
   });
+
+  useEffect(() => {
+    return subscribeAuthState(() => {
+      setAuthUser(getAuthSnapshot().user);
+    });
+  }, []);
 
   // Boot & decrypt local vault
   useEffect(() => {
@@ -180,7 +202,7 @@ export default function App() {
       setIsGeneratingCode(true);
       try {
         if (currentVault.settings.inferenceMode === 'hybrid_gemini') {
-          const res = await fetch('/api/jarvis/code', {
+          const res = await authFetch('/api/jarvis/code', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ prompt: promptText, language }),
@@ -197,7 +219,7 @@ export default function App() {
             }
           }
         } else if (currentVault.settings.inferenceMode === 'ollama_local') {
-          const res = await fetch('/api/ollama/chat', {
+          const res = await authFetch('/api/ollama/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -585,10 +607,97 @@ export default function App() {
 
   executeRoutineRef.current = executeRoutine;
 
+  const executeLegacyLocalDirective = useCallback(
+    async (text: string): Promise<{ reply: string; actionSummary?: string }> => {
+      if (!vault) return { reply: 'Vault locked.' };
+      const offline = parseOfflineCommand(text, vault);
+      let actionSummaries: string[] = [];
+      if (offline.toolCalls.length > 0 && vault.settings.autonomousExecution) {
+        actionSummaries = await applyToolCalls(offline.toolCalls, vault);
+      }
+      if (offline.navigateTo) setActiveModule(offline.navigateTo);
+      return {
+        reply: offline.reply,
+        actionSummary: actionSummaries.join(' · ') || undefined,
+      };
+    },
+    [applyToolCalls, vault]
+  );
+
+  const runAutonomousAgentPrompt = useCallback(
+    async (promptText: string, source: 'voice' | 'text' | 'gesture' = 'text') => {
+      if (!vault || !promptText.trim()) return;
+      const trimmed = promptText.trim();
+      const userEntry: CommandEntry = {
+        id: `cmd-u-${Date.now()}`,
+        role: 'user',
+        text: trimmed,
+        timestamp: new Date().toISOString(),
+        source,
+      };
+      updateVault((prev) => ({
+        ...prev,
+        commands: [userEntry, ...prev.commands].slice(0, 40),
+      }));
+      setActiveModule('agent');
+      setIsProcessing(true);
+      try {
+        const finalTask = await agentCore.runPrompt(
+          trimmed,
+          {
+            ollamaEndpoint: vault.settings.ollamaEndpoint,
+            ollamaModel: vault.settings.ollamaModel,
+            useOllama: vault.settings.inferenceMode === 'ollama_local',
+          },
+          {
+            onTaskChange: (nextTask) => setAgentTask({ ...nextTask }),
+            onVoiceUpdate: (msg) => speech.speak(msg),
+            onLegacyDirective: executeLegacyLocalDirective,
+          }
+        );
+
+        const jarvisEntry: CommandEntry = {
+          id: `cmd-j-${Date.now() + 1}`,
+          role: 'jarvis',
+          text: finalTask.finalSummary || `Autonomous task ${finalTask.status}.`,
+          timestamp: new Date().toISOString(),
+          source,
+          actionSummary: finalTask.generatedFiles.map((f) => f.name).join(', ') || undefined,
+          engineUsed: 'Autonomous Agent Core',
+        };
+        updateVault((prev) => ({
+          ...prev,
+          commands: [jarvisEntry, ...prev.commands].slice(0, 40),
+        }));
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [executeLegacyLocalDirective, speech, updateVault, vault]
+  );
+
   const handleDirective = useCallback(
     async (rawText: string, source: 'voice' | 'text' | 'gesture') => {
       if (!vault || !rawText.trim() || isProcessing) return;
       const text = rawText.trim();
+
+      // Route autonomous multi-step tasks (browser, research, documents, spreadsheets, slides, apps, files, follow-ups) to AgentCore
+      const analyzed = analyzeIntent(text, memoryManager.getFollowUpContext());
+      const agentHandledDomains = new Set([
+        'browser',
+        'research',
+        'document',
+        'spreadsheet',
+        'presentation',
+        'app_builder',
+        'file_management',
+        'computer',
+      ]);
+      if (agentHandledDomains.has(analyzed.primaryDomain) || analyzed.entities.isFollowUp) {
+        await runAutonomousAgentPrompt(text, source);
+        return;
+      }
+
       setIsProcessing(true);
 
       const userEntry: CommandEntry = {
@@ -616,7 +725,7 @@ Contacts: ${vault.contacts.map((c) => c.name).join(', ')}
 Apps: ${vault.apps.map((a) => a.name).join(', ')}
 Today date: ${new Date().toISOString().slice(0, 10)}`;
 
-          const res = await fetch('/api/jarvis/reason', {
+          const res = await authFetch('/api/jarvis/reason', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ prompt: text, contextSummary }),
@@ -690,7 +799,7 @@ Today date: ${new Date().toISOString().slice(0, 10)}`;
         setIsProcessing(false);
       }
     },
-    [applyToolCalls, isProcessing, speech, updateVault, vault]
+    [applyToolCalls, isProcessing, runAutonomousAgentPrompt, speech, updateVault, vault]
   );
 
   processCommandRef.current = handleDirective;
@@ -824,14 +933,15 @@ Today date: ${new Date().toISOString().slice(0, 10)}`;
 
   const navLinks: Array<{ id: WorkspaceModule; label: string }> = [
     { id: 'core', label: 'Hologram' },
+    { id: 'agent', label: 'Autonomous Agent' },
     { id: 'home', label: 'Smart Home' },
-    { id: 'calendar', label: 'Calendar' },
     { id: 'studio', label: 'Code Studio' },
     { id: 'comms', label: 'Comms' },
   ];
 
   const railItems: Array<{ id: WorkspaceModule; label: string; icon: React.ReactNode }> = [
     { id: 'core', label: 'Spatial Core', icon: <Cpu className="w-4 h-4" /> },
+    { id: 'agent', label: 'Autonomous Agent', icon: <Bot className="w-4 h-4" /> },
     { id: 'home', label: 'Home Devices', icon: <Home className="w-4 h-4" /> },
     { id: 'routines', label: 'Routines', icon: <Zap className="w-4 h-4" /> },
     { id: 'calendar', label: 'Calendar & Tasks', icon: <Calendar className="w-4 h-4" /> },
@@ -872,8 +982,22 @@ Today date: ${new Date().toISOString().slice(0, 10)}`;
             ))}
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Session Badge + Primary Action */}
+          <div className="flex items-center gap-3 shrink-0">
+            {authUser && (
+              <div className="hidden sm:flex items-center gap-2 text-xs text-slate-300 bg-[#0B1220] border border-slate-800 rounded-lg px-2.5 py-1.5">
+                <span className="text-cyan-300 font-mono">{authUser.displayName}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void performLogout();
+                  }}
+                  className="text-slate-400 hover:text-rose-300 underline ml-1"
+                >
+                  Sign Out
+                </button>
+              </div>
+            )}
             <button
               onClick={() => setActiveModule('vault')}
               className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition-colors whitespace-nowrap shrink-0"
@@ -1250,6 +1374,59 @@ Today date: ${new Date().toISOString().slice(0, 10)}`;
                 </button>
               </div>
             </div>
+          )}
+
+          {activeModule === 'agent' && (
+            <AgentWorkspace
+              task={agentTask}
+              ollamaEndpoint={vault.settings.ollamaEndpoint}
+              ollamaModel={vault.settings.ollamaModel}
+              useOllama={vault.settings.inferenceMode === 'ollama_local'}
+              onUpdateOllamaConfig={(patch) =>
+                updateVault((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    ...(patch.ollamaEndpoint !== undefined ? { ollamaEndpoint: patch.ollamaEndpoint } : {}),
+                    ...(patch.ollamaModel !== undefined ? { ollamaModel: patch.ollamaModel } : {}),
+                    ...(patch.useOllama !== undefined
+                      ? { inferenceMode: patch.useOllama ? 'ollama_local' : 'local_browser' }
+                      : {}),
+                  },
+                }))
+              }
+              onRunAgentPrompt={(p) => runAutonomousAgentPrompt(p, 'text')}
+              onResumeInterruptedTask={(taskId) => {
+                setIsProcessing(true);
+                void agentCore
+                  .resumeInterruptedTask(
+                    taskId,
+                    {
+                      ollamaEndpoint: vault.settings.ollamaEndpoint,
+                      ollamaModel: vault.settings.ollamaModel,
+                      useOllama: vault.settings.inferenceMode === 'ollama_local',
+                    },
+                    {
+                      onTaskChange: (nextTask) => setAgentTask({ ...nextTask }),
+                      onVoiceUpdate: (msg) => speech.speak(msg),
+                      onLegacyDirective: executeLegacyLocalDirective,
+                    }
+                  )
+                  .finally(() => setIsProcessing(false));
+              }}
+              onPause={() => agentCore.pause()}
+              onResume={() => agentCore.resume()}
+              onStop={() => agentCore.stop()}
+              onRetry={() => {
+                void agentCore.retryCurrentTask();
+              }}
+              onApprove={() => {
+                void agentCore.resolveApproval(true);
+              }}
+              onReject={() => {
+                void agentCore.resolveApproval(false);
+              }}
+            />
           )}
 
           {activeModule === 'home' && (
